@@ -24,6 +24,7 @@ from common import (
     changed_files,
     diff_of,
     file_at,
+    git,
     removed_lines,
 )
 
@@ -36,6 +37,11 @@ FROZEN_PAPER_ONLY = (
 )
 CONTRACT_GLOBS = ("src/foundation/*/contracts/v1.py", "src/contracts/*.py", "src/api/schemas/*.py")
 META_CONTROL = (".aios-zone", "CODEOWNERS", ".github/workflows/*", "scripts/check_zone_manifest.py")
+# P5 승인(ADR + 사용자 구조화 승인 기록): 계약 변경 veto 는 두 증거가 모두 있을 때만 flag 로 내린다.
+#  (1) 호출자(pm)가 사용자 구조화 승인 기록(state/frozen_approvals, approver=user)으로 확인해 `--p5-approved` 를 준다.
+#  (2) head 트리의 docs/design/ADR-*.md 가 `P5-APPROVAL: <계약 파일 경로>` 줄로 그 파일을 명시한다.
+# 하나라도 없으면 지금처럼 veto. 승인된 변경도 flag(P5.contract_change_approved)로 남아 Chief Architect 검토 항목이 된다.
+_P5_APPROVAL_RE = re.compile(r"^P5-APPROVAL:\s*(\S+)\s*$", re.MULTILINE)
 _FIELD_RE = re.compile(r"^\s{4}([a-z_][a-z0-9_]*)\s*:\s*(.+?)(\s*=.*)?$")
 
 
@@ -98,7 +104,23 @@ def _contract_fields(text: str | None) -> dict[str, tuple[str, bool]]:
     return fields
 
 
-def check(repo: Path, base: str, head: str, *, frozen_approved: bool) -> Report:
+def _p5_adr_covers(repo: Path, head: str, path: str) -> bool:
+    """head 트리의 ADR 이 `P5-APPROVAL: <path>` 로 이 계약 파일을 명시했는가."""
+    for name in git(repo, "ls-tree", "-r", "--name-only", head, "docs/design/").splitlines():
+        if fnmatch.fnmatch(name, "docs/design/ADR-*.md"):
+            if path in _P5_APPROVAL_RE.findall(file_at(repo, head, name) or ""):
+                return True
+    return False
+
+
+def _p5_finding(rule: str, path: str, detail: str, approved: bool) -> Finding:
+    if approved:
+        return Finding("architecture", "P5.contract_change_approved", "flag", path,
+                       f"{rule} 승인됨(사용자 기록+ADR): {detail} — Chief Architect 검토")
+    return Finding("architecture", rule, "veto", path, detail)
+
+
+def check(repo: Path, base: str, head: str, *, frozen_approved: bool, p5_approved: bool = False) -> Report:
     rep = Report(base=base, head=head)
     for status, path in changed_files(repo, base, head):
         if _match(path, FROZEN):
@@ -120,21 +142,20 @@ def check(repo: Path, base: str, head: str, *, frozen_approved: bool) -> Report:
         if _match(path, CONTRACT_GLOBS) and status == "M":
             before = _contract_fields(file_at(repo, base, path))
             after = _contract_fields(file_at(repo, head, path))
+            approved = p5_approved and _p5_adr_covers(repo, head, path)
             for name, (typ, required) in before.items():
                 if name not in after:
                     rep.findings.append(
-                        Finding("architecture", "P5.contract_field_removed", "veto", path,
-                                f"필드 삭제: {name}")
+                        _p5_finding("P5.contract_field_removed", path, f"필드 삭제: {name}", approved)
                     )
                 elif after[name][0] != typ:
                     rep.findings.append(
-                        Finding("architecture", "P5.contract_type_changed", "veto", path,
-                                f"타입 변경: {name}: {typ} → {after[name][0]}")
+                        _p5_finding("P5.contract_type_changed", path,
+                                    f"타입 변경: {name}: {typ} → {after[name][0]}", approved)
                     )
                 elif after[name][1] and not required:
                     rep.findings.append(
-                        Finding("architecture", "P5.contract_required", "veto", path,
-                                f"옵션→필수: {name}")
+                        _p5_finding("P5.contract_required", path, f"옵션→필수: {name}", approved)
                     )
         if path.startswith("src/db/migrations/versions/") and status == "A":
             text = file_at(repo, head, path) or ""
