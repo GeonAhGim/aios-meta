@@ -2,7 +2,9 @@
 
 기준선은 같은 커밋에서 손으로 고쳐 맞출 수 있어 `check_openapi_compat` 만으로는 삭제·타입 변경이 승인 없이 통과한다.
 여기서는 base→head 기준선 diff 만 본다. 추가(경로·property·enum 값·컴포넌트)는 통과, 아래는 파괴 변경이다:
-경로·메서드·컴포넌트·property 삭제, type/format/$ref/anyOf 모양 변경, 기존 property 의 옵션→필수, enum 값 삭제, 기존 파라미터 삭제·필수화.
+경로·메서드·컴포넌트·property 삭제, type/format/$ref/anyOf 모양 변경, 기존 property 의 옵션→필수, enum 값 삭제, 기존 파라미터 삭제·필수화, 새 필수 파라미터·필수 requestBody 추가, requestBody·응답 코드·응답 content/schema 삭제,
+옵션→필수는 old 에 required 키가 없던 경우와 requestBody.required false→true 도 포함한다.
+범위 밖: 제약 강화(maxLength·minimum·pattern 등), 기준 파일 삭제·이름 변경은 가드(architecture_guard)가 별도로 막는다.
 title·description·default·example 변경은 무시한다.
 """
 from __future__ import annotations
@@ -12,6 +14,7 @@ from typing import Any
 
 BASELINE_PATH = "contracts/openapi/v1.json"
 _IGNORED = {"title", "description", "default", "example", "examples"}
+_SHAPE_KEYS = {"type", "format", "$ref", "anyOf", "oneOf", "allOf", "items", "requestBody", "responses", "content", "schema"}
 _METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
 
 
@@ -30,14 +33,15 @@ def _params(items: Any) -> dict[tuple[str, str], dict]:
 def _walk(old: Any, new: Any, where: str, out: list[str]) -> None:
     if isinstance(old, dict) and isinstance(new, dict):
         for key, old_val in old.items():
-            if key in _IGNORED:
+            here = f"{where}::{key}"
+            in_responses = where.endswith(("::responses", "::content"))
+            if key in _IGNORED and not in_responses:
                 continue
-            here = f"{where}.{key}"
             if key not in new:
-                if key == "properties" or key == "enum":
+                if key in {"properties", "enum"}:
                     out.append(f"{where} {key} 삭제")
-                elif key in {"type", "format", "$ref", "anyOf", "oneOf", "allOf", "items"}:
-                    out.append(f"{here} 모양 삭제")
+                elif key in _SHAPE_KEYS or in_responses:
+                    out.append(f"{where} 삭제: {key}")
                 continue
             new_val = new[key]
             if key == "properties" and isinstance(old_val, dict) and isinstance(new_val, dict):
@@ -50,6 +54,9 @@ def _walk(old: Any, new: Any, where: str, out: list[str]) -> None:
                 existed = set(old.get("properties") or {})
                 for name in sorted((set(new_val) - set(old_val)) & existed):
                     out.append(f"{where} 옵션→필수: {name}")
+            elif key == "required" and isinstance(old_val, bool):
+                if new_val is True and not old_val:
+                    out.append(f"{where} 옵션→필수(required=true)")
             elif key == "enum" and isinstance(old_val, list) and isinstance(new_val, list):
                 removed = [v for v in old_val if v not in new_val]
                 if removed:
@@ -62,7 +69,10 @@ def _walk(old: Any, new: Any, where: str, out: list[str]) -> None:
                     elif new_p[pk].get("required") and not param.get("required"):
                         out.append(f"{where} 파라미터 옵션→필수: {pk[1]}")
                     else:
-                        _walk(param.get("schema"), new_p[pk].get("schema"), f"{where}.param.{pk[1]}", out)
+                        _walk(param.get("schema"), new_p[pk].get("schema"), f"{where}::param.{pk[1]}", out)
+                for pk, param in new_p.items():
+                    if pk not in old_p and param.get("required"):
+                        out.append(f"{where} 필수 파라미터 추가: {pk[1]}")
             elif key in {"type", "format", "$ref"}:
                 if old_val != new_val:
                     out.append(f"{where} {key} 변경: {old_val} → {new_val}")
@@ -71,6 +81,16 @@ def _walk(old: Any, new: Any, where: str, out: list[str]) -> None:
                     out.append(f"{where} {key} 모양 변경")
             elif isinstance(old_val, (dict, list)):
                 _walk(old_val, new_val, here, out)
+        # old 에 required 키가 아예 없던 경우(기본값 = 옵션)도 옵션→필수로 본다.
+        if "required" not in old and "required" in new:
+            nv = new["required"]
+            if isinstance(nv, list):
+                for name in sorted(set(nv) & set(old.get("properties") or {})):
+                    out.append(f"{where} 옵션→필수: {name}")
+            elif nv is True and "content" in old:
+                out.append(f"{where} 옵션→필수(required=true)")
+        if "requestBody" not in old and isinstance(new.get("requestBody"), dict) and new["requestBody"].get("required"):
+            out.append(f"{where} 필수 requestBody 추가")
     elif isinstance(old, list) and isinstance(new, list) and len(old) == len(new):
         for i, (a, b) in enumerate(zip(old, new)):
             _walk(a, b, f"{where}[{i}]", out)

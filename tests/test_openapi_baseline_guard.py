@@ -16,7 +16,11 @@ DOC = {
         "/a": {
             "post": {
                 "parameters": [{"in": "query", "name": "q", "required": False, "schema": {"type": "string"}}],
-                "requestBody": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Req"}}}},
+                "requestBody": {"required": False, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Req"}}}},
+                "responses": {
+                    "200": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Req"}}}},
+                    "404": {"description": "nf"},
+                },
             },
             "get": {},
         },
@@ -34,6 +38,7 @@ DOC = {
                 },
             },
             "Gone": {"type": "object", "properties": {}},
+            "Loose": {"type": "object", "properties": {"x": {"type": "string"}}},
         }
     },
 }
@@ -57,6 +62,9 @@ def test_additions_and_description_changes_pass():
         d["components"]["schemas"]["Req"]["properties"]["a"]["title"] = "renamed"
         d["components"]["schemas"]["Req"]["properties"]["b"]["default"] = 2
         d["components"]["schemas"]["New"] = {"type": "object"}
+        d["paths"]["/a"]["post"]["responses"]["409"] = {"description": "new code"}
+        d["paths"]["/a"]["post"]["parameters"].append(
+            {"in": "query", "name": "opt", "required": False, "schema": {"type": "string"}})
         d["components"]["schemas"]["Req"]["required"].append("c")  # 새 property 의 필수는 MINOR
 
     assert _changes(add) == []
@@ -73,6 +81,15 @@ def test_each_breaking_change_is_found():
         "component": lambda d: d["components"]["schemas"].pop("Gone"),
         "param": lambda d: d["paths"]["/a"]["post"].update(parameters=[]),
         "param_required": lambda d: d["paths"]["/a"]["post"]["parameters"][0].update(required=True),
+        "required_key_absent_in_old": lambda d: d["components"]["schemas"]["Loose"].update(required=["x"]),
+        "request_body_required": lambda d: d["paths"]["/a"]["post"]["requestBody"].update(required=True),
+        "new_required_query_param": lambda d: d["paths"]["/a"]["post"]["parameters"].append(
+            {"in": "query", "name": "must", "required": True, "schema": {"type": "string"}}),
+        "response_code_removed": lambda d: d["paths"]["/a"]["post"]["responses"].pop("404"),
+        "response_content_removed": lambda d: d["paths"]["/a"]["post"]["responses"]["200"].pop("content"),
+        "response_schema_removed": lambda d: d["paths"]["/a"]["post"]["responses"]["200"]["content"]["application/json"].pop("schema"),
+        "request_body_removed": lambda d: d["paths"]["/a"]["post"].pop("requestBody"),
+        "new_required_request_body": lambda d: d["paths"]["/b"]["get"].update(requestBody={"required": True, "content": {}}),
     }
     for name, fn in cases.items():
         assert _changes(fn), name
@@ -138,3 +155,21 @@ def test_flag_only_or_marker_only_or_other_file_marker_stay_veto(tmp_path_factor
 def test_flag_and_marker_downgrade_to_flag(tmp_path):
     repo = _repo(tmp_path, _edit(_removed_b), adr_text=f"P5-APPROVAL: {BASELINE}\n")
     assert _rules(repo, p5_approved=True) == [("P5.contract_change_approved", "flag")]
+
+
+def test_baseline_deleted_or_renamed_is_veto_and_approvable(tmp_path_factory):
+    for kind in ("delete", "rename"):
+        repo = _repo(tmp_path_factory.mktemp(kind), json.dumps(DOC), adr_text=f"P5-APPROVAL: {BASELINE}\n")
+        # 위 커밋은 기준선을 그대로 둔다: 먼저 삭제/이름 변경을 별도 커밋으로 만든다.
+        if kind == "delete":
+            _sh(repo, "git", "rm", "-q", BASELINE)
+        else:
+            _sh(repo, "git", "mv", BASELINE, "contracts/openapi/v1.moved.json")
+        _sh(repo, "git", "commit", "-qm", kind)
+        assert _rules(repo) == [("P5.openapi_baseline_changed", "veto")], kind
+        assert _rules(repo, p5_approved=True) == [("P5.contract_change_approved", "flag")], kind
+
+
+def test_closed_marker_is_not_a_marker():
+    assert ag._P5_APPROVAL_RE.findall(f"P5-APPROVAL-CLOSED: {BASELINE}\n") == []
+    assert ag._P5_APPROVAL_RE.findall(f"P5-APPROVAL: {BASELINE}\n") == [BASELINE]
