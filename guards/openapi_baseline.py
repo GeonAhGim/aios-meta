@@ -6,6 +6,7 @@
 옵션→필수는 old 에 required 키가 없던 경우와 requestBody.required false→true 도 포함한다.
 범위 밖: 제약 강화(maxLength·minimum·pattern 등), 기준 파일 삭제·이름 변경은 가드(architecture_guard)가 별도로 막는다.
 title·description·default·example 변경은 무시한다.
+주의: anyOf/oneOf/allOf 는 안쪽 제약(minimum 등)까지 통째로 비교하므로 그 안의 제약 변경도 '모양 변경'으로 잡힌다(veto 방향이라 허용).
 """
 from __future__ import annotations
 

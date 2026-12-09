@@ -173,3 +173,15 @@ def test_baseline_deleted_or_renamed_is_veto_and_approvable(tmp_path_factory):
 def test_closed_marker_is_not_a_marker():
     assert ag._P5_APPROVAL_RE.findall(f"P5-APPROVAL-CLOSED: {BASELINE}\n") == []
     assert ag._P5_APPROVAL_RE.findall(f"P5-APPROVAL: {BASELINE}\n") == [BASELINE]
+
+
+def test_baseline_deleted_or_renamed_with_flag_but_no_marker_stays_veto(tmp_path_factory):
+    for kind in ("delete", "rename"):
+        # ADR 은 있지만 P5-APPROVAL 마커가 없다 -> 플래그만으로는 허용되지 않는다.
+        repo = _repo(tmp_path_factory.mktemp(kind), json.dumps(DOC), adr_text="no marker here")
+        if kind == "delete":
+            _sh(repo, "git", "rm", "-q", BASELINE)
+        else:
+            _sh(repo, "git", "mv", BASELINE, "contracts/openapi/v1.moved.json")
+        _sh(repo, "git", "commit", "-qm", kind)
+        assert _rules(repo, p5_approved=True) == [("P5.openapi_baseline_changed", "veto")], kind
