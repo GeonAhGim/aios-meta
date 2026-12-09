@@ -27,6 +27,7 @@ from common import (
     git,
     removed_lines,
 )
+from openapi_baseline import BASELINE_PATH, breaking_changes
 
 FROZEN = ("aios/kernel/policy/**", "aios/kernel/permission/**")
 FROZEN_PAPER_ONLY = (
@@ -157,6 +158,11 @@ def check(repo: Path, base: str, head: str, *, frozen_approved: bool, p5_approve
                     rep.findings.append(
                         _p5_finding("P5.contract_required", path, f"옵션→필수: {name}", approved)
                     )
+        if path == BASELINE_PATH and status == "M":
+            # OpenAPI 기준선은 같은 커밋에서 고쳐 맞출 수 있어 check_openapi_compat 만으로는 삭제·타입 변경이 승인 없이 통과한다.
+            approved_baseline = p5_approved and _p5_adr_covers(repo, head, path)
+            for detail in breaking_changes(file_at(repo, base, path), file_at(repo, head, path))[:20]:
+                rep.findings.append(_p5_finding("P5.openapi_baseline_changed", path, detail, approved_baseline))
         if path.startswith("src/db/migrations/versions/") and status == "A":
             text = file_at(repo, head, path) or ""
             if "down_revision" not in text:
