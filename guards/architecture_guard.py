@@ -27,6 +27,7 @@ from common import (
     git,
     removed_lines,
 )
+from openapi_baseline import BASELINE_PATH, breaking_changes
 
 FROZEN = ("aios/kernel/policy/**", "aios/kernel/permission/**")
 FROZEN_PAPER_ONLY = (
@@ -41,6 +42,7 @@ META_CONTROL = (".aios-zone", "CODEOWNERS", ".github/workflows/*", "scripts/chec
 #  (1) 호출자(pm)가 사용자 구조화 승인 기록(state/frozen_approvals, approver=user)으로 확인해 `--p5-approved` 를 준다.
 #  (2) head 트리의 docs/design/ADR-*.md 가 `P5-APPROVAL: <계약 파일 경로>` 줄로 그 파일을 명시한다.
 # 하나라도 없으면 지금처럼 veto. 승인된 변경도 flag(P5.contract_change_approved)로 남아 Chief Architect 검토 항목이 된다.
+# 규약: `P5-APPROVAL-CLOSED: <경로>` 는 마커가 아니다(정규식이 `P5-APPROVAL:` 만 인식). 승인 변경이 병합되면 ADR 의 마커 줄을 이 형식으로 바꿔 닫는다.
 _P5_APPROVAL_RE = re.compile(r"^P5-APPROVAL:\s*(\S+)\s*$", re.MULTILINE)
 _FIELD_RE = re.compile(r"^\s{4}([a-z_][a-z0-9_]*)\s*:\s*(.+?)(\s*=.*)?$")
 
@@ -113,6 +115,17 @@ def _p5_adr_covers(repo: Path, head: str, path: str) -> bool:
     return False
 
 
+# 기준선(OpenAPI) 파괴 변경은 2026-12-17 사용자 승인에 따라 경고부터 시작한다. 실제 적중·오탐을 본 뒤 True 로 올리면 veto.
+BASELINE_BLOCKING = False
+
+
+def _baseline_finding(path: str, detail: str, approved: bool) -> Finding:
+    rule = "P5.openapi_baseline_changed"
+    if approved or BASELINE_BLOCKING:
+        return _p5_finding(rule, path, detail, approved)
+    return Finding("architecture", rule, "flag", path, f"[경고 모드, 병합 차단 없음] {detail}")
+
+
 def _p5_finding(rule: str, path: str, detail: str, approved: bool) -> Finding:
     if approved:
         return Finding("architecture", "P5.contract_change_approved", "flag", path,
@@ -157,6 +170,11 @@ def check(repo: Path, base: str, head: str, *, frozen_approved: bool, p5_approve
                     rep.findings.append(
                         _p5_finding("P5.contract_required", path, f"옵션→필수: {name}", approved)
                     )
+        if path == BASELINE_PATH and status == "M":
+            # OpenAPI 기준선은 같은 커밋에서 고쳐 맞출 수 있어 check_openapi_compat 만으로는 삭제·타입 변경이 승인 없이 통과한다.
+            approved_baseline = p5_approved and _p5_adr_covers(repo, head, path)
+            for detail in breaking_changes(file_at(repo, base, path), file_at(repo, head, path))[:20]:
+                rep.findings.append(_baseline_finding(path, detail, approved_baseline))
         if path.startswith("src/db/migrations/versions/") and status == "A":
             text = file_at(repo, head, path) or ""
             if "down_revision" not in text:
@@ -170,4 +188,8 @@ def check(repo: Path, base: str, head: str, *, frozen_approved: bool, p5_approve
                             "조건 없는 UPDATE로 보임 — 105번 표준 검토")
                 )
         _ = removed_lines  # (security_guard에서 사용)
+    if file_at(repo, base, BASELINE_PATH) is not None and file_at(repo, head, BASELINE_PATH) is None:
+        # 삭제·이름 변경(status D/R)으로 기준선 비교 자체를 없애는 우회도 같은 조건으로만 허용한다.
+        rep.findings.append(_baseline_finding(BASELINE_PATH, "기준선 파일 삭제 또는 이름 변경",
+                                              p5_approved and _p5_adr_covers(repo, head, BASELINE_PATH)))
     return rep
