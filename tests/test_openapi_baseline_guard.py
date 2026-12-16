@@ -9,6 +9,10 @@ from pathlib import Path
 
 import architecture_guard as ag
 import openapi_baseline as ob
+import pytest
+
+# 모듈 기본값(경고 모드)을 fixture 가 덮기 전에 읽어 둔다.
+_DEFAULT_BLOCKING = ag.BASELINE_BLOCKING
 
 BASELINE = "contracts/openapi/v1.json"
 DOC = {
@@ -99,6 +103,12 @@ def test_unreadable_head_is_conservative():
     assert ob.breaking_changes(json.dumps(DOC), "{not json")
 
 
+@pytest.fixture(autouse=True)
+def _blocking(monkeypatch):
+    """아래 시험들은 차단 모드의 판정을 고정한다. 경고 모드 시험은 안에서 False 로 되돌린다."""
+    monkeypatch.setattr(ag, "BASELINE_BLOCKING", True)
+
+
 def _sh(cwd: Path, *args: str) -> None:
     subprocess.run(args, cwd=cwd, check=True, capture_output=True)
 
@@ -185,3 +195,23 @@ def test_baseline_deleted_or_renamed_with_flag_but_no_marker_stays_veto(tmp_path
             _sh(repo, "git", "mv", BASELINE, "contracts/openapi/v1.moved.json")
         _sh(repo, "git", "commit", "-qm", kind)
         assert _rules(repo, p5_approved=True) == [("P5.openapi_baseline_changed", "veto")], kind
+
+
+def test_default_is_warn_only():
+    assert _DEFAULT_BLOCKING is False
+
+
+def test_warn_mode_reports_breaking_change_as_flag_without_veto(tmp_path, monkeypatch):
+    monkeypatch.setattr(ag, "BASELINE_BLOCKING", False)
+    repo = _repo(tmp_path, _edit(_removed_b))
+    rep = ag.check(repo, "HEAD~1", "HEAD", frozen_approved=False)
+    assert [(f.rule, f.severity) for f in rep.findings] == [("P5.openapi_baseline_changed", "flag")]
+    assert not rep.vetoed and rep.flagged
+
+
+def test_warn_mode_reports_deleted_baseline_as_flag(tmp_path, monkeypatch):
+    monkeypatch.setattr(ag, "BASELINE_BLOCKING", False)
+    repo = _repo(tmp_path, _edit(_removed_b))
+    _sh(repo, "git", "rm", "-q", BASELINE)
+    _sh(repo, "git", "commit", "-qm", "drop")
+    assert _rules(repo) == [("P5.openapi_baseline_changed", "flag")]

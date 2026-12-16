@@ -115,6 +115,17 @@ def _p5_adr_covers(repo: Path, head: str, path: str) -> bool:
     return False
 
 
+# 기준선(OpenAPI) 파괴 변경은 2026-12-17 사용자 승인에 따라 경고부터 시작한다. 실제 적중·오탐을 본 뒤 True 로 올리면 veto.
+BASELINE_BLOCKING = False
+
+
+def _baseline_finding(path: str, detail: str, approved: bool) -> Finding:
+    rule = "P5.openapi_baseline_changed"
+    if approved or BASELINE_BLOCKING:
+        return _p5_finding(rule, path, detail, approved)
+    return Finding("architecture", rule, "flag", path, f"[경고 모드, 병합 차단 없음] {detail}")
+
+
 def _p5_finding(rule: str, path: str, detail: str, approved: bool) -> Finding:
     if approved:
         return Finding("architecture", "P5.contract_change_approved", "flag", path,
@@ -163,7 +174,7 @@ def check(repo: Path, base: str, head: str, *, frozen_approved: bool, p5_approve
             # OpenAPI 기준선은 같은 커밋에서 고쳐 맞출 수 있어 check_openapi_compat 만으로는 삭제·타입 변경이 승인 없이 통과한다.
             approved_baseline = p5_approved and _p5_adr_covers(repo, head, path)
             for detail in breaking_changes(file_at(repo, base, path), file_at(repo, head, path))[:20]:
-                rep.findings.append(_p5_finding("P5.openapi_baseline_changed", path, detail, approved_baseline))
+                rep.findings.append(_baseline_finding(path, detail, approved_baseline))
         if path.startswith("src/db/migrations/versions/") and status == "A":
             text = file_at(repo, head, path) or ""
             if "down_revision" not in text:
@@ -179,6 +190,6 @@ def check(repo: Path, base: str, head: str, *, frozen_approved: bool, p5_approve
         _ = removed_lines  # (security_guard에서 사용)
     if file_at(repo, base, BASELINE_PATH) is not None and file_at(repo, head, BASELINE_PATH) is None:
         # 삭제·이름 변경(status D/R)으로 기준선 비교 자체를 없애는 우회도 같은 조건으로만 허용한다.
-        rep.findings.append(_p5_finding("P5.openapi_baseline_changed", BASELINE_PATH, "기준선 파일 삭제 또는 이름 변경",
-                                        p5_approved and _p5_adr_covers(repo, head, BASELINE_PATH)))
+        rep.findings.append(_baseline_finding(BASELINE_PATH, "기준선 파일 삭제 또는 이름 변경",
+                                              p5_approved and _p5_adr_covers(repo, head, BASELINE_PATH)))
     return rep
